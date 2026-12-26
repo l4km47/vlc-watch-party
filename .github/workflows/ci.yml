@@ -31,9 +31,9 @@ jobs:
       - run: docker build -t server server
       - name: The image starts, answers, and is not root
         run: |
-          docker run -d --name s -p 8080:8080 --read-only --cap-drop ALL server
+          docker run -d --name party -p 8080:8080 --read-only --cap-drop ALL server
           curl -sf --retry 10 --retry-connrefused --retry-all-errors localhost:8080/healthz
-          test "$(docker exec s id -u)" != 0
+          test "$(docker exec party id -u)" != 0
 
   app:
     runs-on: windows-latest
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
-      - run: rustup toolchain install --profile minimal --component clippy
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci --omit=dev --ignore-scripts
         working-directory: server
