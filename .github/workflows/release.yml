@@ -1,14 +1,16 @@
-# Pushing a tag such as v0.1.0 builds the app and prepares a DRAFT release.
-# Nothing is public until someone publishes the draft on GitHub.
+# Run by hand: builds the zip as a workflow artifact, for testing.
+# Pushing a tag such as v0.1.0: also prepares a DRAFT release, which stays
+# private until someone publishes it on GitHub.
 name: Release
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  app:
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -17,11 +19,40 @@ jobs:
       - name: Package
         shell: bash
         run: |
+          if grep -aqi 'vcruntime[0-9_]*\.dll' target/release/vlc-watch-party.exe; then
+            echo "The app would need the Visual C++ redistributable"; exit 1
+          fi
           mkdir pack
           cp target/release/vlc-watch-party.exe LICENSE README.md pack/
           node scripts/licenses.mjs > pack/THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: vlc-watch-party-windows-x64, path: pack, if-no-files-found: error }
+      - name: Start the packaged app
+        shell: pwsh
+        run: |
+          $app = Start-Process pack/vlc-watch-party.exe -PassThru
+          Start-Sleep 5
+          if ($app.HasExited -and $app.ExitCode -lt 0) { throw "crashed: $($app.ExitCode)" }
+          Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+      - name: Zip
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
           cd pack && 7z a "../vlc-watch-party-$GITHUB_REF_NAME-windows-x64.zip" . && cd ..
           sha256sum *.zip > SHA256SUMS.txt
-      - shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "$GITHUB_REF_NAME" *.zip SHA256SUMS.txt --draft --verify-tag --generate-notes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with: { name: release-files, path: "*.zip\nSHA256SUMS.txt" }
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download ${{ github.run_id }} -R ${{ github.repository }} -n release-files
+          gh release create "$GITHUB_REF_NAME" *.zip SHA256SUMS.txt -R ${{ github.repository }} --draft --verify-tag --generate-notes
