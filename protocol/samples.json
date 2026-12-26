@@ -1,0 +1,19 @@
+{
+  "client": [
+    { "type": "hello", "v": 1, "room": "AAAAAAAAAAAAAAAAAAAAAA", "joinKey": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "hostKey": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", "profile": "cHJvZmlsZQ" },
+    { "type": "hello", "v": 1, "room": "AAAAAAAAAAAAAAAAAAAAAA", "joinKey": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "profile": "cHJvZmlsZQ" },
+    { "type": "ping", "t": 1234.5 },
+    { "type": "profile", "profile": "cHJvZmlsZQ" },
+    { "type": "playback", "playing": true, "position": 61250.5, "rate": 1.0, "at": 1798000000000.0 },
+    { "type": "status", "state": "synced" }
+  ],
+  "server": [
+    { "type": "welcome", "self": 2, "now": 1798000000000, "members": [{ "id": 1, "host": true, "profile": "cHJvZmlsZQ", "state": "waiting" }], "playback": { "type": "playback", "playing": true, "position": 61250.5, "rate": 1, "at": 1798000000000 } },
+    { "type": "welcome", "self": 1, "now": 1798000000000, "members": [], "playback": null },
+    { "type": "member", "member": { "id": 2, "host": false, "profile": "cHJvZmlsZQ", "state": "adjusting" } },
+    { "type": "left", "id": 2 },
+    { "type": "pong", "t": 1234.5, "now": 1798000000000 },
+    { "type": "playback", "playing": false, "position": 0, "rate": 1.25, "at": 1798000000000 },
+    { "type": "error", "code": "invalid-invite" }
+  ]
+}
