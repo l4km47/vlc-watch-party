@@ -1,14 +1,20 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Config } from "./config.ts";
-import type { CreateRoom, Hello, Member, Playback, ServerMessage, Status } from "./protocol.ts";
+import type { CreateRoom, ErrorCode, Hello, Member, Playback, ServerMessage, Status } from "./protocol.ts";
 
 /** What a room needs from a connection; the WebSocket details stay in server.ts. */
 export interface Peer {
   send(data: string, droppable: boolean): void;
-  replaced(): void;
+  /** Tells the app why and disconnects it. */
+  end(code: ErrorCode): void;
 }
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
+/**
+ * A room's ID is a fingerprint of its host key. Everyone invited knows the ID,
+ * but only the real host can create the room, even after a restart.
+ */
+export const roomIdFor = (hostKey: string) => digest(hostKey).subarray(0, 16).toString("base64url");
 const matches = (value: string, expected: Buffer) => timingSafeEqual(digest(value), expected);
 
 export class Room {
@@ -54,6 +60,12 @@ export class Room {
     this.#broadcast({ type: "left", id: member.id });
   }
 
+  endAll(code: ErrorCode): void {
+    const peers = [...this.#members.values()].map((entry) => entry.peer);
+    this.#members.clear();
+    for (const peer of peers) peer.end(code);
+  }
+
   setProfile(member: Member, profile: string): void {
     member.profile = profile;
     this.#broadcast({ type: "member", member }, member.id);
@@ -93,12 +105,13 @@ export class Rooms {
 
   /** Safe to repeat: a host reconnecting after a server restart recreates its room. */
   create({ room: id, joinKey, hostKey }: CreateRoom): "created" | "exists" | "conflict" | "full" {
+    if (roomIdFor(hostKey) !== id) return "conflict";
     const existing = this.#rooms.get(id);
-    if (existing) return matches(joinKey, existing.joinHash) && matches(hostKey, existing.hostHash) ? "exists" : "conflict";
+    if (existing) return matches(joinKey, existing.joinHash) ? "exists" : "conflict";
     if (this.#rooms.size >= this.#config.maxRooms) return "full";
     const room = new Room(id, digest(joinKey), digest(hostKey));
     this.#rooms.set(id, room);
-    this.#expireWithoutHost(room);
+    this.#expireIn(room, this.#config.newRoomMs);
     return "created";
   }
 
@@ -111,7 +124,7 @@ export class Rooms {
     const previous = host ? room.host : undefined;
     if (previous) {
       room.leave(previous.member);
-      previous.peer.replaced();
+      previous.peer.end("replaced");
     }
     // Guests cannot take the last seat, so the host can always return.
     if (!host && room.size >= this.#config.maxMembers - (room.host ? 0 : 1)) return "room-full";
@@ -121,11 +134,15 @@ export class Rooms {
 
   leave(room: Room, member: Member): void {
     room.leave(member);
-    if (member.host && !room.host) this.#expireWithoutHost(room);
+    if (member.host && !room.host) this.#expireIn(room, this.#config.hostGraceMs);
   }
 
-  #expireWithoutHost(room: Room): void {
+  #expireIn(room: Room, ms: number): void {
     clearTimeout(room.expiry);
-    room.expiry = setTimeout(() => this.#rooms.delete(room.id), this.#config.hostGraceMs).unref();
+    room.expiry = setTimeout(() => {
+      this.#rooms.delete(room.id);
+      // Their apps retry for a while, and so find the room again if the host returns.
+      room.endAll("busy");
+    }, ms).unref();
   }
 }

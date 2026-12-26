@@ -1,0 +1,27 @@
+# Pushing a tag such as v0.1.0 builds the app and prepares a DRAFT release.
+# Nothing is public until someone publishes the draft on GitHub.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+
+jobs:
+  app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install --profile minimal
+      - run: cargo build --release --locked -p vlc-watch-party
+      - name: Package
+        shell: bash
+        run: |
+          mkdir pack
+          cp target/release/vlc-watch-party.exe LICENSE README.md pack/
+          node scripts/licenses.mjs > pack/THIRD-PARTY-LICENSES.txt
+          cd pack && 7z a "../vlc-watch-party-$GITHUB_REF_NAME-windows-x64.zip" . && cd ..
+          sha256sum *.zip > SHA256SUMS.txt
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" *.zip SHA256SUMS.txt --draft --verify-tag --generate-notes

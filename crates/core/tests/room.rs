@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep};
-use watchparty_core::invite::{Invite, parse_server, random_key};
+use watchparty_core::invite::{Invite, parse_server};
 use watchparty_core::now_ms;
 use watchparty_core::player::{Command, PlayState, Player, Reading, Tracked};
 use watchparty_core::protocol::Status;
@@ -34,7 +34,7 @@ impl Server {
         Self { process, port }
     }
 
-    fn invite(&self) -> Invite {
+    fn invite(&self) -> (Invite, String) {
         Invite::new(parse_server(&format!("http://127.0.0.1:{}", self.port)).unwrap())
     }
 }
@@ -77,6 +77,7 @@ fn fake(start: f64) -> (Fake, Player) {
                 Some(Command::Pause) => reading.state = PlayState::Paused,
                 Some(Command::Rate(rate)) => reading.rate = rate,
                 Some(Command::Seek(to)) => { position = to; reading.position = to; ready = now + 220.0; }
+                Some(Command::Quit) => return,
                 None => {}
             }
             if now - refreshed > 250.0 { refreshed = now; reading.position = position; }
@@ -106,8 +107,8 @@ fn gap(a: &Fake, b: &Fake) -> f64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn guests_follow_the_host_through_everything() {
     let server = Server::start(0);
-    let invite = server.invite();
-    let host = Session::start(invite.clone(), Some(random_key()), "Sam");
+    let (invite, key) = server.invite();
+    let host = Session::start(invite.clone(), Some(key), "Sam");
     until(&host, "host connects", 5, |v| v.connection == Connection::Connected).await;
     let guest = Session::start(Invite::parse(&invite.link()).unwrap(), None, "Ash");
     until(&guest, "guest sees host by name", 5, |v| v.people.iter().any(|p| p.host && p.name == "Sam")).await;
@@ -160,8 +161,8 @@ async fn guests_follow_the_host_through_everything() {
 async fn a_server_restart_is_survived() {
     let server = Server::start(0);
     let port = server.port;
-    let invite = server.invite();
-    let host = Session::start(invite.clone(), Some(random_key()), "Sam");
+    let (invite, key) = server.invite();
+    let host = Session::start(invite.clone(), Some(key), "Sam");
     until(&host, "host connects", 5, |v| v.connection == Connection::Connected).await;
     let guest = Session::start(invite, None, "Ash");
     let (host_vlc, player) = fake(0.0);
@@ -186,14 +187,15 @@ async fn a_server_restart_is_survived() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_invite_ends_with_a_reason() {
     let server = Server::start(0);
-    let guest = Session::start(server.invite(), None, "Ash");
+    let guest = Session::start(server.invite().0, None, "Ash");
     until(&guest, "refusal", 5, |v| matches!(&v.connection, Connection::Ended(why) if why.contains("invite"))).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn closing_the_player_is_reported() {
     let server = Server::start(0);
-    let host = Session::start(server.invite(), Some(random_key()), "Sam");
+    let (invite, key) = server.invite();
+    let host = Session::start(invite, Some(key), "Sam");
     let (_, player) = fake(0.0);
     let (commands, gone) = mpsc::channel(1);
     let (sender, readings) = watch::channel(player.readings.borrow().clone());

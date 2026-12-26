@@ -259,6 +259,7 @@ mod tests {
                 Command::Play => self.state = PlayState::Playing,
                 Command::Pause => self.state = PlayState::Paused,
                 Command::Rate(rate) => self.rate = rate,
+                Command::Quit => unreachable!("following never closes the player"),
                 Command::Seek(to) => {
                     self.position = to;
                     self.shown = to;

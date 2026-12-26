@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep, sleep_until};
-use watchparty_core::invite::{Invite, parse_server, random, random_key};
+use watchparty_core::invite::{Invite, parse_server, random};
 use watchparty_core::player::{Command, PlayState, Player, Tracked};
 use watchparty_core::session::{Connection, FileInfo, Session};
 use watchparty_core::{now_ms, vlc};
@@ -85,8 +85,8 @@ async fn main() {
     let delay: u64 = args.get(2).map_or(0, |d| d.parse().unwrap());
     let port: u16 = std::env::var("PORT").map_or(8080, |p| p.parse().unwrap());
 
-    let invite = Invite::new(parse_server(&format!("http://127.0.0.1:{port}")).unwrap());
-    let host = Session::start(invite.clone(), Some(random_key()), "Host");
+    let (invite, key) = Invite::new(parse_server(&format!("http://127.0.0.1:{port}")).unwrap());
+    let host = Session::start(invite.clone(), Some(key), "Host");
     while host.view.borrow().connection != Connection::Connected { sleep(Duration::from_millis(50)).await; }
     let road = if delay > 0 { slow_road(port, delay).await } else { port };
     let link = invite.link().replace(&format!(":{port}/"), &format!(":{road}/"));

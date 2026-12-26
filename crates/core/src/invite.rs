@@ -1,8 +1,9 @@
-//! Invite links and the keys derived from them.
+//! Invites and the keys derived from them.
 //!
-//! A link looks like `https://server/#<room and secret>`. The part after `#` is
-//! never sent in a web request, and the app only sends the server a key derived
-//! from the secret, so the server cannot read anything sealed with [`Invite::seal`].
+//! An invite looks like `vlcwp://server/<room and secret>`. It is deliberately not
+//! a web address: a browser would hand the secret to a page the server controls.
+//! The app only sends the server a key derived from the secret, so the server
+//! cannot read anything sealed with [`Invite::seal`].
 
 use std::fmt;
 
@@ -10,9 +11,10 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
+const SCHEME: &str = "vlcwp://";
 const NONCE: usize = 24;
 
 #[derive(Clone, PartialEq)]
@@ -39,8 +41,8 @@ pub fn random_key() -> String {
     URL_SAFE_NO_PAD.encode(random::<32>())
 }
 
-/// Accepts `party.example.com` or a full address, and insists on encryption
-/// unless the server is on this computer.
+/// Accepts `party.example.com` or a full address. Always encrypted, except to a
+/// server on this computer, which is always plain.
 pub fn parse_server(text: &str) -> Result<Url, String> {
     let text = text.trim();
     let full = if text.contains("://") { text.to_owned() } else { format!("https://{text}") };
@@ -52,8 +54,8 @@ pub fn parse_server(text: &str) -> Result<Url, String> {
         None => return Err("That server address is not valid.".to_owned()),
     };
     match url.scheme() {
+        "http" | "https" if local => url.set_scheme("http").expect("web schemes are interchangeable"),
         "https" => {}
-        "http" if local => {}
         "http" => return Err("This server address is not encrypted. Use one that starts with https://".to_owned()),
         _ => return Err("The server address must start with https://".to_owned()),
     }
@@ -67,20 +69,25 @@ pub fn parse_server(text: &str) -> Result<Url, String> {
 }
 
 impl Invite {
-    pub fn new(server: Url) -> Self {
-        Self { server, room: random(), secret: random() }
+    /// A new party and its host key. The room ID is a fingerprint of the host key,
+    /// so guests cannot recreate the room as host when the real host is away.
+    pub fn new(server: Url) -> (Self, String) {
+        let host_key = random_key();
+        let room = Sha256::digest(&host_key)[..16].try_into().unwrap();
+        (Self { server, room, secret: random() }, host_key)
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let invalid = || "That invite link is not complete. Copy the whole link and try again.".to_owned();
-        let (server, code) = text.trim().split_once('#').ok_or_else(invalid)?;
+        let invalid = || "That is not a complete invite. Copy the whole invite and try again.".to_owned();
+        let (server, code) = text.trim().strip_prefix(SCHEME).and_then(|rest| rest.split_once('/')).ok_or_else(invalid)?;
         let bytes: [u8; 32] = URL_SAFE_NO_PAD.decode(code).ok().and_then(|b| b.try_into().ok()).ok_or_else(invalid)?;
         let (room, secret) = bytes.split_at(16);
         Ok(Self { server: parse_server(server)?, room: room.try_into().unwrap(), secret: secret.try_into().unwrap() })
     }
 
     pub fn link(&self) -> String {
-        format!("{}#{}", self.server, URL_SAFE_NO_PAD.encode([self.room, self.secret].concat()))
+        let server = &self.server[url::Position::BeforeHost..url::Position::AfterPort];
+        format!("{SCHEME}{server}/{}", URL_SAFE_NO_PAD.encode([self.room, self.secret].concat()))
     }
 
     pub fn server(&self) -> &Url {
@@ -139,18 +146,33 @@ mod tests {
     use super::*;
 
     fn invite() -> Invite {
-        Invite::new(parse_server("party.example.com").unwrap())
+        Invite::new(parse_server("party.example.com").unwrap()).0
     }
 
     #[test]
     fn links_round_trip() {
         let invite = invite();
-        assert!(invite.link().starts_with("https://party.example.com/#"));
+        assert!(invite.link().starts_with("vlcwp://party.example.com/"));
         assert_eq!(Invite::parse(&format!("  {}\n", invite.link())).unwrap(), invite);
         assert_eq!(invite.socket_url().as_str(), "wss://party.example.com/ws");
-        for bad in ["", "https://party.example.com/", "https://party.example.com/#abc", "nonsense"] {
+        for bad in ["", "vlcwp://party.example.com/", "vlcwp://party.example.com/abc", "https://party.example.com/", "nonsense"] {
             assert!(Invite::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_port_and_plain_local_servers_survive_the_trip() {
+        for (server, socket) in [("localhost:8080", "ws://localhost:8080/ws"), ("https://[::1]:9", "ws://[::1]:9/ws"), ("example.com:8443", "wss://example.com:8443/ws")] {
+            let (invite, _) = Invite::new(parse_server(server).unwrap());
+            assert_eq!(Invite::parse(&invite.link()).unwrap().socket_url().as_str(), socket);
+        }
+    }
+
+    #[test]
+    fn the_room_belongs_to_the_host_key() {
+        // The same example is checked by the server's tests.
+        let host_key = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+        assert_eq!(URL_SAFE_NO_PAD.encode(&Sha256::digest(host_key)[..16]), include_str!("../../../protocol/room-id.txt").trim());
     }
 
     #[test]

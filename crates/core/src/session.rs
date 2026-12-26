@@ -32,7 +32,9 @@ const HOST_JUMP: f64 = 200.0;
 const HOST_GRACE: f64 = 4000.0;
 /// About three minutes, given the growing delay between tries.
 const REJOIN_TRIES: u32 = 20;
-const MAX_MESSAGE: usize = 1024 * 1024;
+const MAX_MESSAGE: usize = 256 * 1024;
+/// More than any sensible server allows, so a bad one cannot flood the window.
+const MAX_PEOPLE: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FileInfo {
@@ -339,6 +341,8 @@ impl Room {
     }
 
     async fn use_player(&mut self, player: Player, file: FileInfo, socket: &mut Option<Socket>) -> Option<Lost> {
+        // One window at a time: close the one this replaces.
+        self.command(Command::Quit);
         self.player = Some(player);
         self.follower = Follower::default();
         self.sent = None;
@@ -379,8 +383,8 @@ impl Room {
                 self.joined = true;
                 self.failures = 0;
                 self.host_left = (!members.iter().any(|m| m.host)).then_some(now);
-                self.playback = playback;
-                let people = members.into_iter().map(|m| self.person(m, me)).collect();
+                self.playback = playback.map(sensible);
+                let people = members.into_iter().take(MAX_PEOPLE).map(|m| self.person(m, me)).collect();
                 self.view.send_modify(|v| {
                     v.connection = Connection::Connected;
                     v.people = people;
@@ -389,9 +393,12 @@ impl Room {
             ServerMessage::Member { member } => {
                 if member.host { self.host_left = None; }
                 let person = self.person(member, u64::MAX);
-                self.view.send_modify(|v| match v.people.iter_mut().find(|p| p.id == person.id) {
-                    Some(known) => *known = person,
-                    None => v.people.push(person),
+                self.view.send_modify(|v| {
+                    if let Some(known) = v.people.iter_mut().find(|p| p.id == person.id) {
+                        *known = person;
+                    } else if v.people.len() < MAX_PEOPLE {
+                        v.people.push(person);
+                    }
                 });
             }
             ServerMessage::Left { id } => {
@@ -399,12 +406,12 @@ impl Room {
                 self.view.send_modify(|v| v.people.retain(|p| p.id != id));
             }
             ServerMessage::Pong { t, now: server } => self.clock.add(t, server, now),
-            ServerMessage::Playback(playback) => self.playback = Some(playback),
+            ServerMessage::Playback(playback) => self.playback = Some(sensible(playback)),
             ServerMessage::Error { code } => return Some(match code {
                 ErrorCode::InvalidInvite if self.host_key.is_some() => Lost::Retry,
                 // After a server restart the room is missing until the host is back.
                 ErrorCode::InvalidInvite if self.joined && self.failures < REJOIN_TRIES => Lost::Retry,
-                ErrorCode::InvalidInvite => Lost::Fatal("This party has ended, or the invite link is wrong.".to_owned()),
+                ErrorCode::InvalidInvite => Lost::Fatal("This party has ended, or the invite is wrong.".to_owned()),
                 ErrorCode::RoomFull => Lost::Fatal("This party is full.".to_owned()),
                 ErrorCode::Replaced => Lost::Fatal("You joined as host from somewhere else.".to_owned()),
                 ErrorCode::InvalidMessage => Lost::Fatal("This app and the server do not match. Update the app.".to_owned()),
@@ -435,7 +442,7 @@ impl Room {
             self.set_file(None);
             self.view.send_modify(|v| {
                 if v.player == PlayerStatus::Open { v.player = PlayerStatus::None; }
-                v.problem = Some("VLC was closed. Choose the video again to continue.".to_owned());
+                v.problem = Some("VLC was closed. Open the video again to continue.".to_owned());
             });
             messages.push(ClientMessage::Profile { profile: self.sealed_profile() });
         }
@@ -516,6 +523,11 @@ impl Room {
         }
         status
     }
+}
+
+/// Keeps values from the server within what a real host can send.
+fn sensible(playback: Playback) -> Playback {
+    Playback { position: playback.position.clamp(0.0, 3.6e8), rate: playback.rate.clamp(0.25, 4.0), ..playback }
 }
 
 fn describe(video: &Path, player: &Player) -> FileInfo {

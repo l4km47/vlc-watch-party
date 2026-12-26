@@ -8,12 +8,18 @@ import { WebSocket } from "ws";
 import { type Config, defaults } from "../src/config.ts";
 import { clientIp } from "../src/limits.ts";
 import { clientMessage, hello } from "../src/protocol.ts";
+import { roomIdFor } from "../src/rooms.ts";
 import { startServer } from "../src/server.ts";
 
 const samples = JSON.parse(readFileSync(new URL("../../protocol/samples.json", import.meta.url), "utf8"));
 const key = (bytes = 32) => randomBytes(bytes).toString("base64url");
 const PROFILE = "cHJvZmlsZQ";
 const PLAY = { type: "playback", playing: true, position: 1000, rate: 1, at: 0 };
+
+const roomKeys = () => {
+  const hostKey = key();
+  return { room: roomIdFor(hostKey), joinKey: key(), hostKey };
+};
 
 class Client {
   ws: WebSocket;
@@ -56,7 +62,7 @@ async function setup(t: TestContext, overrides: Partial<Config> = {}) {
   const post = (body: unknown, headers = {}) =>
     fetch(`${base}/rooms`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   const newRoom = async () => {
-    const keys = { room: key(16), joinKey: key(), hostKey: key() };
+    const keys = roomKeys();
     assert.equal((await post(keys)).status, 201);
     return keys;
   };
@@ -71,6 +77,10 @@ async function setup(t: TestContext, overrides: Partial<Config> = {}) {
 
 test("shared client samples are accepted", () => {
   for (const sample of samples.client) assert.ok((sample.type === "hello" ? hello : clientMessage).safeParse(sample).success, JSON.stringify(sample));
+});
+
+test("room IDs match the app's", () => {
+  assert.equal(roomIdFor("C".repeat(43)), readFileSync(new URL("../../protocol/room-id.txt", import.meta.url), "utf8").trim());
 });
 
 test("a guest receives the host's playback, including when joining late", async (t) => {
@@ -146,9 +156,31 @@ test("creating a room is repeatable only with the same keys", async (t) => {
   const room = await newRoom();
   assert.equal((await post(room)).status, 200);
   assert.equal((await post({ ...room, hostKey: key() })).status, 409);
-  assert.equal((await post({ ...room, room: key(16) })).status, 503);
+  assert.equal((await post({ ...room, joinKey: key() })).status, 409);
+  assert.equal((await post(roomKeys())).status, 503);
   assert.equal((await post({ room: "short" })).status, 400);
   assert.equal((await post({ ...room, extra: "x".repeat(2000) })).status, 413);
+});
+
+test("a guest cannot recreate the room as its host", async (t) => {
+  const { post } = await setup(t);
+  // The server has restarted, so the room is unknown. A guest knows its ID and join key.
+  const { room, joinKey, hostKey } = roomKeys();
+  assert.equal((await post({ room, joinKey, hostKey: key() })).status, 409);
+  assert.equal((await post({ room, joinKey, hostKey })).status, 201);
+});
+
+test("rooms nobody joins are removed quickly", async (t) => {
+  const { server, newRoom } = await setup(t, { newRoomMs: 50 });
+  await newRoom();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(server.rooms.count, 0);
+});
+
+test("the total number of connections is limited", async (t) => {
+  const { server, newRoom, guestOf } = await setup(t, { maxConnections: 1 });
+  await (await guestOf(await newRoom())).next("welcome");
+  assert.equal(await new Client(server.port).closed, 1006);
 });
 
 test("malformed, oversized and too-frequent messages end the connection", async (t) => {
@@ -234,6 +266,8 @@ test("a returning host replaces the old connection and keeps the room", async (t
   fresh.ws.close();
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(server.rooms.count, 0, "the room expires without its host");
+  assert.equal((await guest.next("error")).code, "busy", "guests are told to reconnect");
+  assert.equal(await guest.closed, 1008);
 });
 
 test("a dead connection is noticed", async (t) => {

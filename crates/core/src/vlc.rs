@@ -128,6 +128,7 @@ async fn drive(mut link: Link, readings: watch::Sender<Tracked>, mut commands: m
                     Command::Pause => "pause".to_owned(),
                     Command::Seek(ms) => format!("seek {:.0}", ms * 1000.0),
                     Command::Rate(rate) => format!("rate {rate:.4}"),
+                    Command::Quit => "quit".to_owned(),
                 }).await?;
             }
             _ = poll.tick() => {}

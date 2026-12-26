@@ -26,6 +26,7 @@ pub enum Command {
     Pause,
     Seek(f64),
     Rate(f64),
+    Quit,
 }
 
 /// A running player. When it closes, both channels close.

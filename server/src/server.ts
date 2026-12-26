@@ -13,11 +13,6 @@ const DROP_BACKLOG_BYTES = 16 * 1024;
 /** Past this one it is too slow to keep. */
 const KILL_BACKLOG_BYTES = 256 * 1024;
 
-const PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>VLC Watch Party</title><body style="font:18px system-ui;max-width:32em;margin:15vh auto;padding:0 1em">
-<h1>You're invited to a watch party</h1>
-<p>Copy this page's full address and paste it into the VLC Watch Party app to join.</p>`;
-
 export async function startServer(config: Config) {
   const rooms = new Rooms(config);
   const attempts = new AttemptLimiter(config.maxAttemptsPerMinute);
@@ -27,14 +22,14 @@ export async function startServer(config: Config) {
   app.disable("x-powered-by");
   app.use((_req, res, next) => {
     res.set({
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
       "Cache-Control": "no-store",
     });
     next();
   });
-  app.get("/", (_req, res) => void res.type("html").send(PAGE));
+  app.get("/", (_req, res) => void res.type("text").send("VLC Watch Party server. Use this address in the app.\n"));
   app.get("/healthz", (_req, res) => void res.json({ ok: true }));
   app.post("/rooms", (req, res, next) => {
     const ip = clientIp(req, config.proxyHops);
@@ -70,6 +65,7 @@ export async function startServer(config: Config) {
     // Browsers always send Origin and our app never does, so no website can connect.
     if (req.headers.origin !== undefined) return refuse("403 Forbidden");
     if (attempts.blocked(ip) || (connections.get(ip) ?? 0) >= config.maxConnectionsPerIp) return refuse("429 Too Many Requests");
+    if (wss.clients.size >= config.maxConnections) return refuse("503 Service Unavailable");
     wss.handleUpgrade(req, socket, head, (ws) => {
       connections.set(ip, (connections.get(ip) ?? 0) + 1);
       ws.on("close", () => {
@@ -114,9 +110,9 @@ export async function startServer(config: Config) {
         }
         ws.send(data, flushed);
       },
-      replaced() {
+      end(code) {
         joined = undefined;
-        fail("replaced");
+        fail(code);
       },
     };
 
@@ -155,6 +151,8 @@ export async function startServer(config: Config) {
         case "ping":
           return peer.send(JSON.stringify({ type: "pong", t: message.data.t, now: Date.now() }), false);
         case "profile":
+          // The largest message, repeated to everyone, and rarely needed.
+          if (!budget.take(5)) return fail("too-fast");
           return room.setProfile(member, message.data.profile);
         case "status":
           return room.setState(member, message.data.state);

@@ -56,12 +56,12 @@ export class MessageBudget {
     this.#perSecond = perSecond;
     this.#tokens = perSecond * 2;
   }
-  take(): boolean {
+  take(cost = 1): boolean {
     const now = performance.now();
     this.#tokens = Math.min(this.#perSecond * 2, this.#tokens + ((now - this.#last) / 1000) * this.#perSecond);
     this.#last = now;
-    if (this.#tokens < 1) return false;
-    this.#tokens -= 1;
+    if (this.#tokens < cost) return false;
+    this.#tokens -= cost;
     return true;
   }
 }

@@ -13,6 +13,7 @@
 
 local VERSION = 1
 local MAX_LINE = 4096
+local MAX_CLIENTS = 8
 local STATES = { [0] = "stopped", "opening", "playing", "paused", "ended", "error" }
 local PLAYING, PAUSED = 2, 3
 
@@ -70,6 +71,10 @@ end
 
 function commands.rate(arg)
   vlc.var.set(need_input(), "rate", number_arg(arg, 0.25, 4))
+end
+
+function commands.quit()
+  vlc.misc.quit()
 end
 
 local clients = {}
@@ -141,7 +146,15 @@ while true do
   for _, fd in ipairs(listen_fds) do
     if fds[fd] ~= 0 then
       local new = listener:accept()
-      if new and new >= 0 then clients[new] = { buffer = "", authed = false } end
+      if new and new >= 0 then
+        local count = 0
+        for _ in pairs(clients) do count = count + 1 end
+        if count < MAX_CLIENTS then
+          clients[new] = { buffer = "", authed = false }
+        else
+          vlc.net.close(new)
+        end
+      end
     end
     fds[fd] = nil
   end

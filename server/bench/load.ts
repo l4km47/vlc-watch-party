@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
+import { roomIdFor } from "../src/rooms.ts";
 
 const ROOMS = 200, GUESTS = 4, SECONDS = 15, PORT = 18099;
 const key = (bytes = 32) => randomBytes(bytes).toString("base64url");
@@ -29,7 +30,8 @@ try {
 
   const hosts: WebSocket[] = [];
   for (let i = 0; i < ROOMS; i++) {
-    const room = { room: key(16), joinKey: key(), hostKey: key() };
+    const hostKey = key();
+    const room = { room: roomIdFor(hostKey), joinKey: key(), hostKey };
     const res = await fetch(`http://127.0.0.1:${PORT}/rooms`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(room) });
     if (res.status !== 201) throw new Error(`create failed: ${res.status}`);
     hosts.push(await open(room));
