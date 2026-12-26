@@ -1,6 +1,6 @@
 {
   "name": "vlc-watch-party-server",
-  "version": "0.1.0",
+  "version": "0.1.0-beta",
   "private": true,
   "license": "MIT",
   "type": "module",
